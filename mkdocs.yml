@@ -31,8 +31,10 @@ nav:
   - Releasing: docs/releasing.md
   - Changelog: CHANGELOG.md
 
-# Dated ticker reports and batch notes are reached from the research index.
+# Dated ticker reports and batch notes are reached from the research index, and
+# the paper draft from the README's repository map.
 not_in_nav: |
+  /docs/paper/
   /docs/research/tickers/
   /docs/research/batches/
 

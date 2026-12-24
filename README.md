@@ -194,6 +194,7 @@ unless it implements `Strategy` and passes the same gates.
 | [reports/quant](reports/quant/) | Dated strategy and research-forecast evidence |
 | [tests/quant](tests/quant/) | Deterministic offline regression tests |
 | [plan](plan/) | Dated design plans and the paper-to-live roadmap |
+| [docs/paper](docs/paper/README.md) | Draft paper on RL algorithms in portfolio backtests; the study is in [RL-pricing](https://github.com/BichengWang/RL-pricing) |
 | [src/financial_agent/harness](src/financial_agent/harness/) | Equity schemas, gates, kernels and policy |
 | [agents/equity](agents/equity/) / [skills](skills/) | Daily/native equity workflows and agent skills, including quant research and paper operations |
 | [src/financial_agent/rl](src/financial_agent/rl/) / [examples/rl](examples/rl/) | Generic RL APIs and examples |
