@@ -1,0 +1,473 @@
+\ifdefined\XeTeXversion\else\pdfoutput=1\fi
+\documentclass[10pt]{article}
+
+% Working draft. Every number comes from numbers.tex, which make_numbers.py writes from pilots.json.
+\usepackage[letterpaper,margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{mathptmx}
+\usepackage[scaled=0.9]{helvet}
+\usepackage{courier}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage[table]{xcolor}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepgfplotslibrary{groupplots}
+\usepackage[font=small,labelfont=bf,skip=6pt]{caption}
+\usepackage{enumitem}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\usepackage[capitalise,nameinlink]{cleveref}
+\usepackage{titlesec}
+\titlespacing*{\paragraph}{0pt}{1.2ex plus .5ex minus .2ex}{0.8em}
+\hypersetup{pdftitle={Is the Algorithm the Bottleneck? Sampled and Computed Policy Gradients in Portfolio Backtests}, pdfauthor={Bicheng Wang, Yue Wu}}
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\parskip}{3pt}
+\setlength{\emergencystretch}{3em}
+\renewcommand{\arraystretch}{1.1}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}[proposition]{Corollary}
+\theoremstyle{definition}
+\newtheorem{assumption}{Assumption}
+\crefname{assumption}{Assumption}{Assumptions}
+
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Var}{\operatorname{Var}}
+\newcommand{\Cov}{\operatorname{Cov}}
+\newcommand{\sd}{\operatorname{SD}}
+\newcommand{\norm}[1]{\lVert #1\rVert}
+\newcommand{\xt}{\tilde x}
+\newcommand{\pending}[1]{\textcolor{red!70!black}{[#1]}}
+
+\input{numbers.tex}
+\newcommand{\val}[1]{\csname pn@#1\endcsname}   % one generated value
+\newcommand{\rows}[1]{\csname pn@#1\endcsname}  % generated table rows or plots
+
+\definecolor{cind}{HTML}{B4483B}
+\definecolor{cshared}{HTML}{2B6CA3}
+\definecolor{crtg}{HTML}{3C8D5A}
+\definecolor{ccomp}{HTML}{555555}
+\pgfplotsset{
+  independent/.style={cind, thick, mark=square*, mark size=1.7pt},
+  shared/.style={cshared, thick, mark=*, mark size=1.7pt},
+  rtg/.style={crtg, thick, mark=triangle*, mark size=2.1pt},
+  computed/.style={ccomp, thick, mark size=2pt},
+  scatter/.style={cshared, mark=*, mark size=0.8pt, opacity=0.55},
+  theory/.style={black, thick},
+  flat/.style={cind, mark=square*},
+  every axis/.append style={tick label style={font=\scriptsize}, label style={font=\footnotesize}, title style={font=\footnotesize}},
+}
+
+\title{\vspace{-0.6in}\textbf{Is the Algorithm the Bottleneck?\\ Sampled and Computed Policy Gradients in Portfolio Backtests}}
+\author{\textbf{Bicheng Wang}\\ \texttt{bichengw@stanford.edu} \and \textbf{Yue Wu}}
+\date{Working draft, 24 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Reinforcement learning (RL) agents for portfolios learn from the rewards of sampled actions. Most daily backtests replay recorded prices and assume that trades do not move them, so the policy gradient can also be computed, by back-propagating through the account. We use the computed gradient as a reference for how much of a trained agent's result is due to its RL algorithm. First, we work out what known results on leave-one-out baselines imply for portfolios. For linear rewards and a Dirichlet policy with equal mean weights we give the noise of the gradient exactly. When a group of rollouts shares one price path, as in GRPO, the noise grows with the number of assets times the window length and does not grow as the policy gets sharper. When every rollout has its own window, the noise also grows in proportion to the policy's concentration times the ratio of portfolio variance to cross-sectional variance. GRPO's division by the group's standard deviation weights windows by the inverse of their cross-sectional volatility. With no fitted constant, the formulas for three sampled estimators are within \val{closed-error-short}\% of simulation on a trading account with fees for windows of up to 21 sessions. Second, \pending{registered experiment, not yet run} we measure the training gap and the generalisation gap of eight arms on simulated markets with a planted signal and on 12 US industry portfolios from 1963 to 2026. In planning runs with three seeds and one learning rate, the computed gradient had the highest mean growth on new data when a strong signal was planted. When none was, it had the largest gains in training, and they did not carry over.
+\end{abstract}
+
+\begin{center}
+\fbox{\begin{minipage}{0.94\linewidth}\small
+\textbf{Status of this draft.} It has the question, the theory and planning runs. The experiment of \cref{sec:design} is not registered yet and has not been run, so \cref{sec:results} is empty. The planning runs used training sessions and simulated markets only: no agent was scored on a validation or test window of real data. Text in \pending{red brackets} waits for the experiment.
+\end{minipage}}
+\end{center}
+
+\section{Introduction}
+\label{sec:intro}
+
+An RL trading agent learns by trial and error. It samples portfolio weights, sees the reward, and raises the probability of weights that did better than expected. PPO is usually given a learned critic to judge what was expected \citep{schulman2017proximal}. GRPO and GSPO, which come from language-model training, compare the samples of a group with each other \citep{shao2024deepseekmath,zheng2025group}, and they have started to appear in trading \citep{zha2025new,chakrabarty2026deepseekmath,liu2026foresee}. The reported gains can be large. In an ablation on the DJIA 30, with the auxiliary parts of their method switched off, \citet{liu2026foresee} report a mean cumulative test return of 56.06\% for groups that share one price path and 46.45\% for independent windows, over ten paired seeds.
+
+Most daily backtests make this trial and error avoidable. They replay recorded prices and assume that the agent's trades do not move them. The account is then a known function of the prices and the weights, and the policy gradient can be computed by back-propagating through it. Training this way is old: direct reinforcement \citep{moody1998reinforcement}, deep portfolio optimisation \citep{jiang2017deep,zhang2020deep}, deep hedging \citep{buehler2019deep} and inventory control \citep{madeka2022deep,alvo2023neural} all do it. We use it for something else, as a reference. Studies that compare RL algorithms for trading rank them against each other, and a ranking does not say how far the best of them is from what the same network learns with a less noisy gradient.
+
+We compare trained policies with this reference in two places. The \emph{training gap} of an arm is the difference between its growth and that of the computed gradient on the arm's own training sessions. The \emph{generalisation gap} is what an arm loses between its training sessions and new data. The computed gradient is a reference within one policy class and one budget. It is not an upper bound. An algorithm can be the bottleneck only if its training gap is large and closing it also helps on new data.
+
+\paragraph{Contributions.} Each is stated with what was known before and with its present support.
+\begin{enumerate}[leftmargin=1.5em]
+  \item \emph{The noise of sampled gradients in portfolio terms.} It is known that the leave-one-out estimate is a sample covariance \citep{kool2019buy,titsias2022double,han2026baselines} and that a baseline may depend on an outside input \citep{mao2019variance}. We derive what this means for a portfolio policy, in the number of assets, the window length, the sharpness of the policy and two volatilities (\cref{sec:theory}). Support: a formula that is exact for linear rewards and a Dirichlet policy with equal mean weights, a general formula under normality, and simulation on an account with fees.
+  \item \emph{GRPO's divisor is a volatility weighting.} With the binary rewards of language-model training and large groups, the divisor raises the relative weight of questions that are nearly always or nearly never solved \citep{liu2025understanding,bay2026grpo}. For portfolios we show that it weights windows by inverse cross-sectional volatility (\cref{sec:divisor}). Support: a proof for large groups in a linear-normal model, and simulation.
+  \item \emph{The two gaps, measured.} We found no study that trains PPO, GRPO, GSPO and the computed gradient with one network, one account and one data set on historical portfolio allocation. \pending{Support: the registered experiment of \cref{sec:design}.}
+\end{enumerate}
+
+\section{Setting}
+\label{sec:setting}
+
+\paragraph{Market and account.} There are $K$ assets, one of which is cash. At the open of session $t$ the agent trades to weights $w_t$ on the simplex and pays a proportional fee on the traded notional, 5 basis points in this paper. The weights earn the move from this open to the next; the last session of a window ends at its close. The reward $r_t$ is the log growth of the account after fees, and a window of $H$ sessions returns $R=\sum_{t=1}^{H} r_t$. Write $x=(x_1,\dots,x_H)$ for the price path of the window, with $x_t\in\mathbb{R}^K$ the simple returns that the weights of session $t$ earn.
+
+\begin{assumption}[Outside prices]\label{as:exo}
+The law of $x$ does not depend on the weights.
+\end{assumption}
+A backtest that replays recorded prices without a model of market impact makes this assumption. It fails for an investor large enough to move the market. Decision problems of this kind are known as input-driven or exogenous \citep{mao2019variance,dietterich2018discovering,sinclair2022hindsight}.
+
+\paragraph{Policy and objective.} The policy $\pi_\theta(w_t\mid o_t)$ sees features of past prices and its own holdings. In our experiments it is a Dirichlet distribution whose parameters $\alpha(o_t)$ come from a network. Its concentration $\kappa=\sum_i\alpha_i$ says how sharp it is: the larger $\kappa$, the less the agent explores. A trained policy is evaluated at its mean $\alpha/\kappa$. For a path $x$ let $m(x)=\E[R\mid x]$ and $g(x)=\nabla_\theta m(x)$. The objective is $J(\theta)=\E_x[m(x)]$.
+
+\paragraph{Benchmark and units.} The benchmark puts equal weights in the $K-1$ risky assets at the start and lets them drift. We call it 1/N, as is usual in finance; the $N$ in that name is not the noise $N$ of \cref{sec:theory}. Growth over 1/N is in points a year: $100\times252$ times the mean daily log return of the policy, minus that of the benchmark.
+
+\paragraph{Sampled gradients.} Let $S=\sum_t\nabla_\theta\log\pi_\theta(w_t\mid o_t)$ be the score of a rollout. By \cref{as:exo} and the usual regularity, $\nabla J=\E[SR]$ \citep{williams1992simple}. The RL arms in \cref{tab:arms} start from a batch of $B$ rollouts and differ in what they subtract from $R$, what they divide by, and which rollouts share a path. The estimators of independent windows, RLOO and returns-to-go have $\nabla J$ as their mean, up to a constant factor. GRPO and GSPO divide by a statistic of each group, which changes the expected direction (\cref{sec:divisor}). PPO uses an advantage from an imperfect critic. In training, advantages are also scaled over the batch and every batch serves several clipped steps, so a trained arm is more than its estimator (\cref{app:details}).
+
+\paragraph{The computed gradient.} Write the sampled weights as $w_t=h_\theta(o_t,u_t)$ with noise $u_t$ whose law is free of $\theta$. For the Dirichlet the derivative of $h$ is available by implicit reparameterisation \citep{figurnov2018implicit}. Given $x$ and $u$, the return is a function of $\theta$ that is differentiable almost everywhere (fees have kinks), and $\nabla J=\E[\nabla_\theta R]$. We back-propagate through all $H$ sessions, including the holdings that enter later observations. A second version differentiates the return of the mean action and does not explore.
+
+\begin{table}[t]
+\centering\small
+\caption{The arms. $R_i$ is the return of rollout $i$, $R_{i,\ge t}$ its part from session $t$ on, $\bar R$ and $\hat\sigma$ the mean and standard deviation of the group of $G$ rollouts on one path.}
+\label{tab:arms}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Arm & Paths in a batch & Weight on $\nabla_\theta\log\pi_\theta(w_{i,t}\mid o_{i,t})$ \\
+\midrule
+PPO \citep{schulman2017proximal} & one per rollout & advantage from a critic (GAE) \\
+Independent windows & one per rollout & $R_i$ minus the batch mean \\
+RLOO \citep{kool2019buy,ahmadian2024back} & one per group & $R_i-\frac{1}{G-1}\sum_{j\ne i}R_j$ \\
+GRPO \citep{shao2024deepseekmath} & one per group & $(R_i-\bar R)/\hat\sigma$ \\
+GSPO \citep{zheng2025group} & one per group & as GRPO, with the geometric mean of the daily ratios \\
+Same-path returns-to-go & one per group & $R_{i,\ge t}-\frac{1}{G-1}\sum_{j\ne i}R_{j,\ge t}$ \\
+Computed gradient & one per rollout & none: $\nabla_\theta R_i$ through sampled weights \\
+Computed gradient, mean action & one per rollout & none: $\nabla_\theta R_i$ through the mean weights \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Related work}
+\label{sec:related}
+
+\paragraph{Group methods in trading.} \citet{liu2026foresee} adapt GRPO to portfolios with groups on one historical segment, and report that this beats groups on independent segments. They note that a shared path ``does not guarantee lower total policy-gradient variance''; \cref{sec:closed} says when it does. Their study has no computed-gradient arm, no 1/N arm and no interval for the difference. \citet{chakrabarty2026deepseekmath} compare GRPO and GSPO with PPO on limit-order-book data; there a group is an update batch and not a shared path. \citet{zha2025new} combine GRPO with DAPO's clipping \citep{yu2025dapo} for the Nasdaq-100. Outside trading, GRPO without a critic trails PPO on most classical control tasks \citep{oliveira2025learning}, and returns-to-go within a group help on robot tasks \citep{wang2026gr2po}. In those tasks actions change the state that all later rewards depend on. In a backtest they change only the agent's own account.
+
+\paragraph{Computed gradients.} When dynamics are known, back-propagation through a simulator can beat sampled gradients, and it can also mislead when dynamics are stiff or chaotic \citep{suh2022differentiable,metz2021gradients,zhang2026pathwise}. The closest use to ours is in operations. \citet{madeka2022deep} report that back-propagation through an inventory simulator with recorded demand beats model-free RL. \citet{alvo2023neural} do the same for inventory networks and report smaller optimality gaps than published actor-critic results on six test instances. \citet{che2024differentiable} find large savings in samples for queueing networks. In option hedging, a comparison of deep RL algorithms on simulated paths includes a back-propagated one \citep{neagu2025deep}, and \citet{godin2026deep} discusses why such policies count as RL. A portfolio has one price history, so an estimator with less noise may also fit that history's own noise faster. The generalisation gap measures this.
+
+\paragraph{Variance of policy gradients.} For a normal policy, bounded rewards and bounded moments of the states, \citet{zhao2011analysis} derive bounds on the variance of REINFORCE that scale with the inverse of the policy's variance and grow with the horizon. \citet{mohamed2020monte} review estimators, and \citet{tucker2018mirage} measure where the variance comes from in standard benchmarks. Comparing actions under common random numbers is an old device in simulation \citep{glasserman1992some}. \citet{mao2019variance} show that a baseline can use the realised outside input without bias, and show by example that without it the variance can be arbitrarily worse. \Cref{sec:theory} gives the size of that effect for a portfolio.
+
+\paragraph{Our earlier study.} \citet{wang2026deep} compared five actor-critic agents on 20 US stocks, one run each. A revision in preparation re-examines them with five seeds; the seeds do not order the agents, and none shows an edge over 1/N. That study could not say whether the algorithms, the data or the length of the test was at fault.
+
+\section{How noisy are sampled gradients?}
+\label{sec:theory}
+
+\subsection{A group on one path is a sample covariance}
+
+\begin{proposition}\label{prop:cov}
+Fix a path $x$ and draw $G$ rollouts independently. The RLOO estimate of $g(x)$ is the sample covariance of score and return,
+\[
+\hat g_x=\frac{1}{G-1}\sum_{i=1}^{G}(S_i-\bar S)(R_i-\bar R),\qquad \E[\hat g_x\mid x]=g(x).
+\]
+If each coordinate of $S$ is jointly normal with $R$ given $x$, then
+\begin{equation}\label{eq:shared}
+\E\big[\norm{\hat g_x-g(x)}^2\mid x\big]=\frac{\E[\norm{S}^2\mid x]\,\Var(R\mid x)+\norm{g(x)}^2}{G-1}.
+\end{equation}
+\end{proposition}
+The identity is known \citep{kool2019buy,titsias2022double}, and \cref{eq:shared} is the normal case of a general formula in \citet[Proposition~9]{han2026baselines}. Normality is an approximation, which \cref{sec:check} tests. If each rollout has its own window, the same estimator is a sample covariance over windows as well, and the market enters the noise.
+
+\begin{corollary}\label{cor:independent}
+Let the $B$ rollouts of a batch have independent windows and write $a(x)=\E[\norm S^2\mid x]$. Under the normality of \cref{prop:cov},
+\begin{equation}\label{eq:independent}
+B\,\E\norm{\hat g-\nabla J}^2=\E_x\Big[a(x)\big(\Var(R\mid x)+(m(x)-J)^2\big)\Big]+\frac{\E_x[a(x)]\Var(R)}{B-1}+2\,\E\norm{g(x)}^2-\frac{B-2}{B-1}\norm{\nabla J}^2 .
+\end{equation}
+\end{corollary}
+The new part is $(m(x)-J)^2$, the variation of what the policy is expected to earn from one window to the next. It has nothing to do with the action that was sampled.
+
+\subsection{What sharpness does}
+\label{sec:sharp}
+
+\begin{assumption}[Linear-normal model]\label{as:linear}
+Rewards are $r_t=w_t\cdot x_t$. The weights are $w_t=\mu_\theta(o_t)+\tau\varepsilon_t$. The $\varepsilon_t$ are independent across sessions and rollouts and standard normal on the directions that keep the sum of the weights at one. The scale $\tau>0$ does not depend on $\theta$, and $o_t$ depends on past prices only.
+\end{assumption}
+This is a local model: it allows negative weights and drops fees, compounding and the agent's own holdings as an input. Let $\xt_t$ be $x_t$ minus its cross-sectional mean and $D_t=\partial\mu_\theta(o_t)/\partial\theta$.
+
+\begin{proposition}\label{prop:linear}
+Under \cref{as:exo,as:linear}, for every path $x$:
+\begin{enumerate}[label=(\roman*),leftmargin=2em,itemsep=0pt]
+  \item the computed gradient equals $g(x)=\sum_t D_t^\top\xt_t$ whatever actions are drawn;
+  \item on a shared path, $\E[\norm S^2\mid x]\,\Var(R\mid x)=\big(\sum_t\norm{D_t}_F^2\big)\big(\sum_t\norm{\xt_t}^2\big)$, which does not depend on $\tau$;
+  \item a baseline that is a constant $b$ adds $\big(\sum_t\norm{D_t}_F^2\big)(m(x)-b)^2/\tau^2$ to the noise of a rollout, which diverges as $\tau\to0$ unless it is zero;
+  \item with returns-to-go the product in (ii) becomes $\sum_t\norm{D_t}_F^2\sum_{s\ge t}\norm{\xt_s}^2$, about half as large when the sessions of a window are alike.
+\end{enumerate}
+\end{proposition}
+Parts (ii) and (iii) separate a group from a batch of independent windows. When a policy gets sharper, its score grows as $1/\tau$ and the spread of its returns on one path shrinks as $\tau$. On a shared path the two cancel. On independent windows the return also carries the market, which does not shrink.
+
+\subsection{An exact formula for a Dirichlet policy}
+\label{sec:closed}
+
+Let $V=\E\norm{g(x)-\nabla J}^2$, the variance of the computed gradient from window to window, and let $N=B\,\E\norm{\hat g-\nabla J}^2/V$ be the noise of an estimator per rollout. Three statistics of returns, all including cash, decide it:
+\[
+v^2=\frac{\E\sum_t\norm{\xt_t}^2}{KH},\qquad s^2=\frac1H\Var\Big(\frac1K\sum_t\mathbf 1^\top x_t\Big),\qquad \rho_H=\frac{\E\norm{\sum_t\xt_t-\E\sum_t\xt_t}^2}{\E\sum_t\norm{\xt_t}^2}.
+\]
+Here $v^2$ measures how far assets move apart within a session, $s^2$ how much the equal-weight portfolio moves from window to window, and $\rho_H$ how far cross-sectional moves add up or cancel over a window. It is a variance ratio in the sense of \citet{lo1988stock}, and equals one if the deviations have mean zero and no serial correlation.
+
+\begin{proposition}\label{prop:closed}
+Let \cref{as:exo} hold, let rewards be linear, and let $w_t\sim\mathrm{Dirichlet}(\kappa\,\mathrm{softmax}(\theta))$ independently over sessions, evaluated at $\theta=0$. With $A=c\,(K-1)H/\rho_H$, $L=(\kappa+1)s^2/v^2$, $\eta=\norm{\nabla J}^2/V$ and $\zeta=2/(\rho_H(\kappa+1))$,
+\begin{align}
+N_{\text{shared}}&=G+\tfrac{G}{G-1}\,(A+1+\eta)-\zeta, &
+N_{\text{returns-to-go}}&=G+\tfrac{G}{G-1}\,\tfrac{1}{\rho_H}\Big(\tfrac{c\,(K-1)(H+1)}{2}+1\Big)-\zeta,\nonumber\\
+N_{\text{independent}}&=\tfrac{B}{B-1}\,\big(A(1+L)+\eta\big)+2-\zeta, &
+N_{\text{computed}}&=1+\tfrac1V\,\E\norm{\nabla_\theta R-g(x)}^2,\label{eq:closed}
+\end{align}
+where $c=\kappa^2\psi'(\kappa/K)/(K(\kappa+1))$ decreases to one as $\kappa$ grows, and the formula for returns-to-go needs $\E\norm{\xt_t}^2$ to be the same in every session.
+\end{proposition}
+In our panels $\eta$ and $\zeta$ are below \val{small-terms}, against values of $A$ above \val{smallest-A}. The noise of a shared path is then about $\frac{G}{G-1}\,c\,(K-1)H/\rho_H$: assets times sessions, and no term that grows with $\kappa$. Independent windows multiply it by $1+L$. The last term of $N_{\text{computed}}$ is the action noise of the computed gradient itself. It is zero for the policy of \cref{prop:linear} and small in \cref{fig:noise}.
+
+The first term of $N_{\text{shared}}$ is the price of sharing: a group sees one window where independent rollouts see $G$. \citet{liu2026foresee} warn for this reason that sharing need not lower the total noise. \Cref{eq:closed} says when it does. For US sector funds with $G=8$, $H=21$ and $\kappa=30$, sharing pays if $L$ exceeds \val{sharing-threshold} at $B=16$, or \val{sharing-threshold-large} for large batches. The value of $L$ is \val{sharing-actual}.
+
+\subsection{What a critic cannot remove}
+
+\begin{proposition}\label{prop:critic}
+Let $R_{\ge t}$ be the return from session $t$ on. For every function $b$ of the observation,
+\[
+\E\big[(R_{\ge t}-b(o_t))^2\big]\ \ge\ \E\big[\Var(\E[R_{\ge t}\mid o_t,x]\mid o_t)\big]+\E\big[\Var(R_{\ge t}\mid o_t,x)\big].
+\]
+\end{proposition}
+The first term is the part of the future return that comes from future prices. A critic would have to predict the market to remove it. The average of a group on one path estimates $\E[R_{\ge t}\mid x]$ without predicting anything, though it averages over the different holdings of the rollouts. The proposition is about the residual return and not about the variance of a gradient, which also depends on the score, so it does not order PPO and GRPO by itself. It is the reason to measure the critic's noise beside the others, as \cref{tab:networks} does.
+
+\subsection{GRPO's divisor}
+\label{sec:divisor}
+
+\begin{proposition}\label{prop:divisor}
+Take the GRPO update at the policy that drew the samples, before clipping, with independent rollouts, finite second moments and $\sd(R\mid x)>0$. As $G\to\infty$ it converges on each path to $g(x)/\sd(R\mid x)$. Under \cref{as:linear}, $\sd(R\mid x)=\tau\big(\sum_t\norm{\xt_t}^2\big)^{1/2}$.
+\end{proposition}
+For large groups, and up to a constant, GRPO is therefore RLOO with each window weighted by the inverse of its realised cross-sectional volatility. The two need not agree on the best policy. Let $\theta$ be a scalar tilt. Suppose half of the windows are calm, with $\sd(R\mid x)=1$ and derivative $g(x)=+1$, and in the other half $\sd(R\mid x)=4$ and $g(x)=-2$. The average gradient of the objective is $-\tfrac12$, and that of GRPO is $+\tfrac14$. Scaling positions by inverse volatility is also an investment rule with a literature of its own \citep{moreira2017volatility}, so a gain of GRPO over RLOO may come from this weighting.
+
+\subsection{Two sources of error}
+\label{sec:passes}
+
+A gradient computed on the whole training history is itself an estimate of the gradient under the market's law. If a history of $T$ sessions held $T/H$ independent windows, its squared error would be about $VH/T$. At a fixed policy, an average over $n$ sampled rollouts adds action noise of about $V(N_{\text{shared}}-G)/n$. The two are equal when $nH/T$, the number of passes over the history, is about $\tfrac{G}{G-1}A$. For the US sector funds of \cref{fig:noise} at $\kappa=30$ that is about \val{passes-shared} passes for RLOO, and \val{passes-rtg} for returns-to-go. With fewer passes the arm's own sampling noise is the larger error. With more, the larger error is in the history, and no better estimator removes it.
+
+This calculation is for a fixed policy and independent windows, and it does not describe a learning curve. We use it in two ways. It gives a variable to plot training gains against, passes divided by the noise of the arm, and a hypothesis for the experiment: with the same number of passes, arms whose estimators are noisier gain less in training. It also places our earlier study: its PPO agent took 200{,}000 steps over 4{,}277 training sessions with 21 assets, about \val{earlier-passes} passes. If the calculation carries over to that setting, its agents worked where sampling noise is the larger error.
+
+\subsection{Check against simulation}
+\label{sec:check}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=3 by 1, horizontal sep=1.3cm}, width=0.352\linewidth, height=5.3cm]
+\nextgroupplot[xmode=log, ymode=log, xlabel={concentration $\kappa$}, ylabel={noise per rollout $N$}, title={(a) sharper policy, $H=21$}, ymin=0.5, ymax=3e6]
+\rows{plot-concentration}
+\nextgroupplot[xmode=log, ymode=log, xlabel={window length $H$ (sessions)}, title={(b) longer window, $\kappa=30$}, xtick={5,10,21,42,126}, xticklabels={5,10,21,42,126}, ymin=0.5, ymax=3e6]
+\rows{plot-length}
+\nextgroupplot[xlabel={cross-sectional volatility (\% a day)}, ylabel={SD of $R$ in a group (\%)}, title={(c) GRPO's divisor}, ylabel shift=-3pt, xmin=0, ymin=0]
+\rows{plot-divisor}
+\end{groupplot}
+\end{tikzpicture}
+
+\vspace{-2pt}
+{\scriptsize \textcolor{cind}{$\blacksquare$} independent windows\quad \textcolor{cshared}{$\bullet$} shared path (RLOO)\quad \textcolor{crtg}{$\blacktriangle$} shared path, returns-to-go\quad \textcolor{ccomp}{$\times$} computed gradient\quad lines in (a), (b): \cref{eq:closed}; line in (c): \cref{prop:divisor}}
+\caption{Formulas against simulation, with no fitted constant. US sector funds, training sessions 1999--2014, $K=10$ including cash, $G=8$, $B=16$, an account with daily compounding and 5 basis point fees. Markers in (a) and (b) use 48{,}000 rollouts per estimator; their Monte Carlo standard errors are \val{figure-se}\%. Panel (c) shows 150 windows with 64 rollouts each.}
+\label{fig:noise}
+\end{figure}
+
+\paragraph{Fixed policies.} \Cref{fig:noise} compares \cref{eq:closed} with simulation on recorded returns and the full account, which has the fees, the compounding and the drift of weights that the linear model drops. As the policy sharpens from $\kappa=10$ to $3{,}000$, the measured noise of independent windows rises from \val{independent-low} to \val{independent-high}, and that of a shared path goes from \val{shared-low} to \val{shared-high}. Over both panels of funds, the three sampled estimators and windows of up to 21 sessions, the largest error of the formula is \val{closed-error-short}\%. It is \val{closed-error-long}\% for windows of up to 126 sessions. Both sides are in units of the linear model's $V$. The computed gradient with sampled actions has a noise between \val{computed-low} and \val{computed-high}. The spread of returns within a group follows the volatility of \cref{prop:divisor} with a slope of \val{divisor-slopes} for the two panels and a correlation of at least \val{divisor-corr}. A window at the 10th percentile of volatility gets about \val{divisor-weight} times the weight of one at the 90th.
+
+\begin{table}[t]
+\centering\small
+\caption{Relative noise of a batch gradient for eight network policies: the mean squared error of each estimator over that of the computed gradient with sampled actions, at the same batch size. ``Formula'' is \cref{eq:shared} or \cref{eq:independent} with its moments estimated on other draws. ``Trained'' policies had 300 steps of the computed gradient on batches of 32 windows, with Adam at $10^{-3}$ and no gradient clipping. The critic is a network fitted to the returns-to-go of the policy it serves ($\lambda=1$). Standard errors in parentheses are those of the numerator only. $G=8$, $B=16$, training sessions only.}
+\label{tab:networks}
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrlrrrrrr@{}}
+\toprule
+& & & \multicolumn{2}{c}{Independent windows} & Critic & \multicolumn{2}{c}{Shared path (RLOO)} & Returns-to-go\\
+\cmidrule(lr){4-5}\cmidrule(lr){7-8}
+Panel & $H$ & Policy & formula & measured & measured & formula & measured & measured\\
+\midrule
+\rows{rows-networks}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Network policies.} \Cref{eq:shared,eq:independent} need no linear model. \Cref{tab:networks} applies them to a two-layer network before and after training. It reports relative noise, whose unit is the error of the computed gradient with sampled actions; action noise is \val{action-share}\% of that unit. The formulas are within \val{network-error-independent}\% of the measured noise for independent windows and within \val{network-error-shared}\% on a shared path. After training the two estimators part. On a shared path the relative noise falls in all four cases, to between \val{trained-shared}. On independent windows it rises in \val{independent-rises} of the four, and ends between \val{trained-independent}. \Cref{eq:independent} shows why: the variance of the policy's expected return from window to window was \val{between-untrained} times the variance across actions before training, and is \val{between-trained} times after it. A critic lowers the noise of independent windows and leaves \val{range-critic} over the eight policies. As a check on the code, an average over 120{,}000 rollouts of returns-to-go agrees with the computed gradient in direction (cosine \val{limit-cos}) and size (projection \val{limit-projection}).
+
+\section{Planning runs on simulated markets}
+\label{sec:pilots}
+
+These runs were made to size the experiment. They are exploratory, with three seeds a cell and one learning rate for every arm, and they describe these configurations and not the algorithms in general.
+
+\paragraph{Markets.} A planted market resamples the daily moves of US sector funds before 2015 in blocks, keeps each day's co-movement, and gives every day a random sign. Past prices then say nothing about the direction of any asset's next log return. Volatility and covariance remain predictable, so an allocation can still gain something without predicting direction. A five-day reversal signal of known strength is added. Every seed draws its own training and test market. A rule that knows the signal earns \val{rule-strong} points a year over 1/N at the strong setting and \val{rule-medium} at the medium one.
+
+\begin{table}[t]
+\centering\small
+\caption{Planning runs: growth over 1/N in points a year. Means of three seeds; one seed for the rows with ten times the samples. Histories of 4{,}025 sessions, 595 batches, about 200{,}000 environment steps or two million. The flat network sees all assets at once; the shared scorer applies one small network to each asset. \Cref{tab:seeds} has every seed, and \cref{app:details} the exact counts.}
+\label{tab:learning}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+& \multicolumn{2}{c}{Strong signal, new data} & \multicolumn{4}{c}{No planted signal}\\
+\cmidrule(lr){2-3}\cmidrule(l){4-7}
+& flat & shared & flat, training & flat, new & shared, training & shared, new\\
+\midrule
+\rows{rows-learning}
+\midrule
+\multicolumn{7}{@{}l}{\emph{Ten times the samples}}\\
+\rows{rows-learning-ten}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{With a strong signal,} the computed gradient had the highest mean on new data on both networks (\cref{tab:learning}). With the shared scorer it was \val{shared-path}, against \val{shared-ppo} for PPO, \val{shared-grpo} for GRPO and \val{shared-rtg} for returns-to-go. GRPO's lead over PPO was \val{grpo-minus-ppo} points on average, and GRPO was behind in \val{grpo-behind} of the three seeds, so the order of the two is open. The two networks differ by as much as many of the arms do; the signal is the same function of every asset, which suits the shared scorer.
+
+\paragraph{Without a planted signal,} the computed gradient with the flat network gained \val{noise-train} points a year on its training sessions and ended \val{noise-test} below 1/N on new data, so the gain did not carry over. The sampled arms gained at most \val{noise-rl-train} in training and ended \val{noise-rl-test} below. With ten times the samples, PPO, GRPO and returns-to-go gained \val{ten-train} in training. This is what one would see if sampling noise had limited their fit, though it is one seed.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 1, horizontal sep=1.6cm}, width=0.47\linewidth, height=5.2cm, xmode=log, xmin=0.008, xmax=8, xlabel={passes over the history / relative noise at the start}]
+\nextgroupplot[title={(a) no planted signal}, ylabel={training growth over 1/N (points a year)}]
+\rows{plot-passes-none}
+\nextgroupplot[title={(b) strong signal}]
+\rows{plot-passes-strong}
+\end{groupplot}
+\end{tikzpicture}
+
+\vspace{-2pt}
+{\scriptsize \textcolor{cind}{$\blacksquare$} flat network\quad \textcolor{cshared}{$\bullet$} shared scorer\quad large markers: ten times the samples (one seed)\quad dashed: the computed gradient}
+\caption{Exploratory: training growth of the six sampled arms against passes over the history (\val{passes-one} or \val{passes-ten}) divided by the relative noise of the arm's estimator at the common starting policy. That noise is a stand-in for the noise of training: it is measured for one step, without clipping, scaling of advantages or repeated epochs. GRPO and GSPO use the value of RLOO, and PPO that of an advantage with $\lambda=0.95$ from a separately fitted critic. It is the geometric mean over seeds 0 and 1; growth is a mean over three seeds.}
+\label{fig:passes}
+\end{figure}
+
+\paragraph{Training gains against noise.} \Cref{fig:passes} plots training gains against the variable of \cref{sec:passes}. With the flat network the order is close to the hypothesis (rank correlation \val{rank-flat} without and with a signal). With the shared scorer it is looser (\val{rank-shared}): PPO with ten times the samples gains less than its place on the axis suggests. One possible reason is that noise was measured at the start only. For the shared scorer without a signal, the policy trained by returns-to-go has a concentration of \val{concentration-late}, up from \val{concentration-start}, and the relative noise of PPO's estimator at that policy is \val{ppo-noise-late}, up from \val{ppo-noise-start}. \Cref{prop:linear} (iii) gives the direction. We saw these plots before we wrote the hypothesis down, so they do not test it.
+
+\paragraph{The PPO of our earlier study.} The Stable-Baselines3 entrant of that study ended between \val{shipped-low} below and \val{shipped-high} above 1/N in \val{shipped-runs} runs on the strong-signal market, where the rule that knows the signal earns \val{rule-strong}. On this market and budget, its failure to beat 1/N did not reveal that a signal was there.
+
+\section{The experiment}
+\label{sec:design}
+
+\pending{Planned design. The registration will fix it before any run, and this section will then cite the registration.} All arms of \cref{tab:arms} run on every panel, whatever the earlier questions show. They share the policy head, the features, the account, the fees, the window length, the number of environment steps, the starting weights of each seed, and a tuning budget of nine configurations. Settings are tuned once, on separate planted seeds and on industry sessions before 1963.
+
+\paragraph{Panels.} (i) Planted markets with no, a medium and a strong signal, 4{,}025 or 26{,}000 training sessions and 20{,}000 test sessions. (ii) Twelve US industry portfolios, daily, from 1 July 1926 \citep{french2026data}, trained on a growing window and tested in 13 blocks from 1963 to October 2026, 16{,}065 sessions. The three years before each block pick the checkpoint. The portfolios are re-formed every June and keep firms that later delisted. They have no opening prices, so a decision at the close of session $t$ trades at the close of $t+1$ and first earns the return of $t+2$. They cannot be bought directly: a positive result would say which algorithm finds structure in these series, and stale prices in the early decades can look like structure. So the same policies are also scored with orders delayed by five more sessions, on weekly returns, and from 1998 on. (iii) Two public panels of ETFs and the 2019--2020 window of our earlier study, as secondary evidence, because agents have been scored on them before.
+
+\paragraph{Questions.}
+\begin{enumerate}[label=Q\arabic*.,leftmargin=2.2em]
+  \item \emph{Noise.} Do \cref{eq:shared,eq:independent} hold on every panel, and is the noise of independent windows larger than that of a shared path?
+  \item \emph{Training gap.} How far is each arm from the computed gradient on its own training sessions, and do arms with a noisier estimator gain less in training at the same budget?
+  \item \emph{A signal that exists.} Which arms find a planted signal on new data? Forty seeds in the primary cells.
+  \item \emph{Real returns.} Which arms have a higher Sharpe ratio on the industry panel, and does any beat 1/N? The series compared is the average of the daily returns of ten seeds; every seed is reported beside it.
+\end{enumerate}
+
+\paragraph{Tests.} Five contrasts are fixed: GRPO against PPO, RLOO against independent windows, GSPO against GRPO, and the computed gradient against PPO and against GRPO. For Q3 the family is these contrasts on both networks at the strong signal and 4{,}025 sessions, ten tests. Q4 has two families, the five contrasts and the eight arms against 1/N. Each family is adjusted by Holm's method \citep{holm1979simple}. The other comparisons of Q3 and Q4 get intervals and no test, and the order hypothesis of Q2 has a $t$ test of its own. Sharpe ratios are compared with a studentised block bootstrap \citep{ledoit2008robust} with blocks of 126 sessions. A contrast is called small when its 95\% interval lies inside $\pm3$ points a year (Q3) or $\pm0.15$ in Sharpe ratio (Q4). If days were independent and the returns of two arms had a correlation of 0.99, the industry panel would detect a Sharpe difference of about 0.05 at 80\% power before Holm's adjustment, and a two-year test 0.28. The registration has power simulated under its own tests.
+
+\paragraph{How outcomes will be read.} A contrast that is significant shows a difference between two configured procedures at these budgets and on these panels. If GRPO beats PPO on planted markets and the interval on real returns is wide, whether the gain transfers stays open. If the computed gradient beats PPO and GRPO in training and not on new data, its extra fit did not carry over here. An interval inside the margin supports at most a small difference for that contrast, and a wider interval that holds zero is called inconclusive.
+
+\section{Results}
+\label{sec:results}
+
+\pending{Empty until the experiment has run. Q1: noise on every panel against the formulas. Q2: training gap by arm and budget. Q3: the five contrasts on planted markets. Q4: Sharpe ratios on the industry panel, the five contrasts, the eight arms against 1/N, and the sensitivity checks.}
+
+\section{Limitations}
+\label{sec:limits}
+
+The computed gradient needs a differentiable account, and our analysis takes prices as given. A policy whose trades move prices needs a model of impact. Some such models are differentiable, and none is studied here. We study on-policy arms with a Dirichlet policy. Off-policy agents such as DDPG, TD3 and SAC, which our earlier study also used, take gradients through a learned critic and would need their own analysis. \Cref{prop:closed} is for linear rewards and equal mean weights; for networks we rely on \cref{prop:cov,cor:independent}, whose moments have to be measured. The calculation of \cref{sec:passes} is for a fixed policy. The planning runs have three seeds and one learning rate, and they were corrected once after their first results had been seen (\cref{app:details}). All runs use one group size.
+
+\section*{Data and code}
+The planning scripts and their outputs will be published with the registration in the public repository RL-pricing. Until then \texttt{pilots.json}, next to this draft, lists the SHA-256 hash of each of them. The industry returns belong to the Kenneth R.\ French Data Library, whose terms allow summary statistics and figures and do not allow redistribution.
+
+\bibliographystyle{unsrtnat}
+\bibliography{references}
+
+\appendix
+
+\section{Proofs}
+\label{app:proofs}
+
+\begin{proof}[Proof of \cref{prop:cov}]
+The leave-one-out weight is $R_i-\frac{1}{G-1}\sum_{j\ne i}R_j=\frac{G}{G-1}(R_i-\bar R)$, so the average over the group is $\frac{1}{G-1}\sum_iS_i(R_i-\bar R)$. Subtracting $\bar S$ changes nothing because $\sum_i(R_i-\bar R)=0$. A sample covariance is unbiased for $\Cov(S,R\mid x)$, which equals $\E[SR\mid x]=g(x)$ because $\E[S\mid x]=0$. For a jointly normal pair $(S_k,R)$ the sample covariance from $G$ draws has variance $\big(\Var(S_k)\Var(R)+\Cov(S_k,R)^2\big)/(G-1)$, an entry of a Wishart matrix. Summing over $k$ gives \cref{eq:shared}.
+\end{proof}
+
+\begin{proof}[Proof of \cref{cor:independent}]
+The pairs $(S_i,R_i)$ are independent and identically distributed over windows and actions, with $\E[S]=0$ and $\Cov(S,R)=\nabla J$. For the sample covariance of $B$ such pairs, \citet[Proposition~9]{han2026baselines} give
+\begin{equation}\label{eq:general}
+\E\norm{\hat g-\nabla J}^2=\tfrac1B\big(\E[(R-J)^2\norm S^2]-\norm{\nabla J}^2\big)+\tfrac{1}{B(B-1)}\big(\norm{\nabla J}^2+\Var(R)\,\E\norm S^2\big).
+\end{equation}
+Given $x$, write $R-J=\rho+\delta$ with $\rho=R-m(x)$ and $\delta=m(x)-J$. By normality $\E[\rho^2\norm S^2\mid x]=\Var(R\mid x)\,a(x)+2\norm{g(x)}^2$, and $\E[\rho\norm S^2\mid x]=0$ as an odd moment. Hence $\E[(R-J)^2\norm S^2]=\E_x[a(x)(\Var(R\mid x)+\delta^2)]+2\,\E\norm{g(x)}^2$. Multiplying \cref{eq:general} by $B$ and collecting the terms in $\norm{\nabla J}^2$ gives \cref{eq:independent}.
+\end{proof}
+
+\begin{proof}[Proof of \cref{prop:linear}]
+Let $P$ be the projection on the directions that sum to zero, so $\varepsilon_t\sim\mathcal N(0,P)$. The columns of $D_t$ sum to zero because the weights sum to one, hence $D_t^\top P=D_t^\top$. The score of session $t$ is $D_t^\top\varepsilon_t/\tau$, and $\varepsilon_t\cdot x_t=\varepsilon_t\cdot\xt_t$. Since $o_t$ depends on past prices only, $D_t$ is fixed given $x$, so
+\[
+S=\tfrac1\tau\sum_tD_t^\top\varepsilon_t,\qquad R=m(x)+\tau\sum_t\varepsilon_t\cdot\xt_t
+\]
+are jointly normal given $x$. (i) With $w_t=\mu_\theta(o_t)+\tau\varepsilon_t$, $\nabla_\theta R=\sum_tD_t^\top x_t=\sum_tD_t^\top\xt_t$, free of $\varepsilon$, and this is also $\nabla_\theta m(x)$. (ii) $\E[\norm S^2\mid x]=\tau^{-2}\sum_t\norm{D_t}_F^2$ and $\Var(R\mid x)=\tau^2\sum_t\norm{\xt_t}^2$. (iii) For a constant $b$, $\E[\norm S^2(R-b)^2\mid x]=\E[\norm S^2(R-m(x))^2\mid x]+(m(x)-b)^2\,\E[\norm S^2\mid x]$, because the cross term is an odd moment. (iv) With $R_{\ge t}$ in place of $R$ the estimate is a sum over $t$ of sample covariances $C_t$ between $S_t=D_t^\top\varepsilon_t/\tau$ and $R_{\ge t}$. Under normality
+\[
+\E\big[(C_t-\E C_t)\cdot(C_{t'}-\E C_{t'})\big]=\frac{\E[S_t\cdot S_{t'}]\,\Cov(R_{\ge t},R_{\ge t'})+\Cov(S_t,R_{\ge t'})\cdot\Cov(S_{t'},R_{\ge t})}{G-1}.
+\]
+For $t<t'$ the scores $S_t$ and $S_{t'}$ are independent, and so are $S_t$ and $R_{\ge t'}$, so both products vanish. What remains is $t=t'$, with value $\big(\E\norm{S_t}^2\,\Var(R_{\ge t}\mid x)+\norm{D_t^\top\xt_t}^2\big)/(G-1)$ and $\Var(R_{\ge t}\mid x)=\tau^2\sum_{s\ge t}\norm{\xt_s}^2$.
+\end{proof}
+
+\begin{proof}[Proof of \cref{prop:closed}]
+\emph{One session.} At $\theta=0$ the weights are $\mathrm{Dirichlet}(\kappa/K,\dots,\kappa/K)$ with covariance $P/(K(\kappa+1))$. Let $Y=w\cdot\xt$ and let $\sigma$ be the score with respect to $\theta$. Then $\Var(Y)=\norm{\xt}^2/(K(\kappa+1))$, $\E[\sigma Y]=\xt/K$ and $\E\norm\sigma^2=\kappa^2\psi'(\kappa/K)(K-1)/K^2$. We also need the mixed fourth moment. For a function $f$ that does not depend on $\theta$, $\partial_j^2\,\E_\theta[f]=\E[f\,(\sigma_j^2+\partial_j\sigma_j)]$. With parameters $\alpha_k=\kappa p_k$ and $p=\mathrm{softmax}(\theta)$,
+\[
+\textstyle\sum_j\partial_j\sigma_j=\sum_k\big(\sum_j\partial_j^2\alpha_k\big)(\log w_k-\psi(\alpha_k))-\sum_k\psi'(\alpha_k)\sum_j(\partial_j\alpha_k)^2 .
+\]
+At $\theta=0$ the first sum vanishes because $\sum_j\partial_j^2p_k=0$, and what is left is $-\E\norm\sigma^2$. With $f=Y^2$ this gives $\E[\norm\sigma^2Y^2]=\E\norm\sigma^2\Var(Y)+\Delta_\theta\E_\theta[Y^2]$. Since $\E_\theta[Y^2]=\frac{1}{\kappa+1}\sum_kp_k\xt_k^2+\frac{\kappa}{\kappa+1}(p\cdot\xt)^2$, its Laplacian at $\theta=0$ is $\frac{2\kappa}{\kappa+1}\norm{\xt}^2/K^2$. A normal pair would have $2\norm{\xt}^2/K^2$.
+
+\emph{A window.} Sessions are independent given $x$, so with $g(x)=\frac1K\sum_t\xt_t$
+\[
+\E[\norm S^2(R-m(x))^2\mid x]=\E\norm S^2\,\Var(R\mid x)+2\norm{g(x)}^2-\tfrac{2}{\kappa+1}\,\tfrac{1}{K^2}\textstyle\sum_t\norm{\xt_t}^2,
+\]
+where $\E\norm S^2\,\Var(R\mid x)=c\,(K-1)H\sum_t\norm{\xt_t}^2/K^2$. By the definition of $\rho_H$, $\E\sum_t\norm{\xt_t}^2/K^2=V/\rho_H$. Insert this in \cref{eq:general}, with $G$ in place of $B$ and given $x$, for one group, add the variance $V$ between paths, and multiply by $B/V$ for $B/G$ groups. The result is $N_{\text{shared}}$, using $\E\norm{g(x)}^2=V(1+\eta)$. For independent windows use \cref{eq:general} with $\Var_xm(x)=Hs^2$ and $\E_x\Var(R\mid x)=Hv^2/(\kappa+1)$; the term $\E[\norm S^2(R-m(x))\mid x]\,(m(x)-J)$ is zero because $\E[\norm\sigma^2Y]=0$ by the same argument with $f=Y$. For returns-to-go, $\E\norm\sigma^2$ multiplies $\Var(R_{\ge t}\mid x)$, whose average over $t$ is $\frac{H+1}{2H}$ of $\Var(R\mid x)$ under the stated condition, the expectations of $\norm{\xt_t}^2/K^2$ sum to $V/\rho_H$, and the correction $\zeta$ is the same. The formula for the computed gradient is its definition, since $\nabla_\theta R$ has mean $g(x)$ given $x$.
+\end{proof}
+
+\begin{proof}[Proof of \cref{prop:critic}]
+$\E[(R_{\ge t}-b(o_t))^2]\ge\E[\Var(R_{\ge t}\mid o_t)]$, with equality for $b(o_t)=\E[R_{\ge t}\mid o_t]$. The law of total variance given $o_t$, with $x$ as the inner condition, gives the two terms.
+\end{proof}
+
+\begin{proof}[Proof of \cref{prop:divisor}]
+At the sampling policy all likelihood ratios are one, and the update is $\frac1G\sum_iS_i(R_i-\bar R)/\hat\sigma$. By the law of large numbers the numerator converges to $\Cov(S,R\mid x)=g(x)$ and $\hat\sigma$ to $\sd(R\mid x)$, which is positive. (Implementations add a small constant to $\hat\sigma$; ours is $10^{-8}$.) The second statement is $\Var(R\mid x)$ from the proof of \cref{prop:linear}.
+\end{proof}
+
+\section{Account, policies and training}
+\label{app:details}
+
+\paragraph{Account.} At the open of session $t$ the holdings have drifted with the overnight move. The account trades to $w_t$ and its value after fees $v$ solves $v+f\sum_i\lvert w_{t,i}v-p_i\rvert=1$, where $p$ are the drifted weights and $f$ is the fee; the sum runs over the traded assets and not over cash. Our batched copy in PyTorch differs from the environment of RL-pricing by less than $10^{\val{account-error}}$ on random actions.
+
+\paragraph{Policies.} The flat network has two hidden layers of 64 tanh units on 11 features per asset, the holdings and cash, and outputs $\alpha=\mathrm{softplus}(\cdot)$, clipped to $[0.05,100]$. The shared scorer applies one network of the same size to each asset's features, their cross-sectional means and its weight, and a second network to cash.
+
+\paragraph{Training.} Windows have 21 sessions and start in cash. A batch has 16 windows or two groups of eight; with ten times the samples it has 160 windows or 20 groups. There are 595 batches, which makes 199{,}920 or 1{,}999{,}200 environment steps. The sampled arms take four epochs per batch with clip range 0.2, the computed arms one step. All policies are trained with Adam at $10^{-3}$ and gradient norms clipped at 0.5. The advantages of independent windows, RLOO and returns-to-go are divided by their standard deviation over the batch, and those of PPO are standardised. PPO's critic is a separate network, updated once per epoch at the same rate without clipping, with $\gamma=1$ and $\lambda=0.95$. All arms of a seed start from the same weights, and the last weights are evaluated.
+
+\paragraph{Sessions.} The features need 200 sessions of history, so a history of 4{,}025 sessions leaves 3{,}826 that can be traded. Passes are steps divided by the length of the history. Policies are scored at their mean action in consecutive stretches of 400 sessions that start in cash: nine stretches in training and 49 on new data. The rest of a history is not scored.
+
+\paragraph{A corrected first pass.} An independent reading of the first planning scripts found, among smaller points, that seeds shared their test market and that the planted signal was scaled by each draw's own volatility. We corrected both and ran the grid again. GRPO's lead over PPO with the shared scorer and a strong signal went from \val{first-pass-gap} points a year with two seeds to \val{grpo-minus-ppo} with three. The first pass had also tried a learning rate of $3\times10^{-3}$. Both passes will be published.
+
+\section{Planning runs in full}
+\label{app:pilots}
+
+\begin{table}[h]
+\centering\footnotesize
+\caption{Every seed behind \cref{tab:learning}, seeds 0 / 1 / 2, in points a year over 1/N. Histories of 4{,}025 sessions, about 200{,}000 steps.}
+\label{tab:seeds}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+& \multicolumn{2}{c}{Flat network} & \multicolumn{2}{c}{Shared scorer}\\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+Arm & training & new data & training & new data\\
+\midrule
+\multicolumn{5}{@{}l}{\emph{Strong signal}}\\
+\rows{rows-seeds-strong}
+\midrule
+\multicolumn{5}{@{}l}{\emph{Medium signal}}\\
+\rows{rows-seeds-medium}
+\midrule
+\multicolumn{5}{@{}l}{\emph{No planted signal}}\\
+\rows{rows-seeds-none}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering\footnotesize
+\caption{Longer training histories at the same number of steps. Strong signal, growth over 1/N on new data, means of three seeds.}
+\label{tab:history}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+& \multicolumn{3}{c}{Flat network} & \multicolumn{3}{c}{Shared scorer}\\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+Training sessions & 4{,}025 & 16{,}000 & 64{,}000 & 4{,}025 & 16{,}000 & 64{,}000\\
+\midrule
+\rows{rows-history}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{document}

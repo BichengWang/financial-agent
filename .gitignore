@@ -223,3 +223,12 @@ agents/equity/output/.runs/
 # Quant research downloads (never commit market data).
 .quant-cache/
 _site/
+
+# Paper draft: the PDF and by-products of `tectonic main.tex`.
+docs/paper/*.pdf
+docs/paper/*.aux
+docs/paper/*.bbl
+docs/paper/*.blg
+docs/paper/*.out
+docs/paper/*.log
+docs/paper/*.xdv
