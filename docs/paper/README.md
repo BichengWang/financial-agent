@@ -7,14 +7,15 @@ as the reference.
 This folder holds the text. The study is in
 [RL-pricing](https://github.com/BichengWang/RL-pricing): its
 [plan](https://github.com/BichengWang/RL-pricing/blob/main/.plan/new-rl-algorithms.md),
-its [draft registration](https://github.com/BichengWang/RL-pricing/pull/184) and its
+its [draft registration](https://github.com/BichengWang/RL-pricing/blob/main/reports/r8-policy-gradient-reference/preregistration.md) and its
 [tickets](https://github.com/BichengWang/RL-pricing/issues). The draft was started
 there ([#183](https://github.com/BichengWang/RL-pricing/pull/183)) and moved here on
 2026-12-24.
 
-**Status, 2026-12-24.** Written: question, related work, theory with proofs,
-planning runs, design. Empty: the results. The study is on hold and nothing of it
-has run.
+| Text | What it is |
+| --- | --- |
+| [`main.tex`](main.tex) | The full draft. Written: question, related work, theory with proofs, planning runs, design. Empty: the results. The study is on hold and nothing of it has run |
+| [`agentic-finance-2027/main.tex`](agentic-finance-2027/main.tex) | The workshop version, 4 pages without names: "What a Shared Price Path Removes: The Noise of Policy Gradients in Portfolio Backtests". It has the noise formula, GRPO's divisor and the planning runs, and needs no new runs |
 
 ## Build
 
@@ -24,13 +25,24 @@ python make_numbers.py   # numbers.tex from pilots.json
 tectonic main.tex
 ```
 
-`main.pdf` is generated locally and is not committed.
+The workshop version needs ICLR's style files, which are not committed:
+
+```sh
+cd docs/paper/agentic-finance-2027
+curl -sSLo /tmp/iclr.zip https://media.iclr.cc/Conferences/ICLR2027/iclr-2027-style-files.zip
+unzip -j -o /tmp/iclr.zip 'iclr2027/iclr2027_conference.*st*' -d .
+tectonic main.tex
+```
+
+To submit, build a wrapper `submission.tex` instead. It defines `\paperstatements`
+with the statements that ICLR requires and then inputs `main.tex`. Git ignores it,
+as it ignores the PDFs.
 
 ## Numbers
 
-Every table row, plot and quoted value comes from `pilots.json` through
-`make_numbers.py`; none is typed into `main.tex`, except the figures quoted from
-other papers, the settings of the runs and the design. `python make_numbers.py
+Every table row, plot and quoted value in both texts comes from `pilots.json`
+through `make_numbers.py`; none is typed, except the figures quoted from other
+papers, the settings of the runs and the design. `python make_numbers.py
 --check` fails when `numbers.tex` is stale. `pilots.json` summarises the planning
 runs and holds the SHA-256 of the scripts and outputs behind it. Those files are in
 the draft registration.
@@ -40,9 +52,8 @@ the draft registration.
 Read on the venues' own pages on 2026-12-24.
 
 **ICLR comes first.** The 2027 main conference closed on 2026-09-25, so for now that
-means a workshop. They need no new runs: the theory and the planning runs are enough
-for a short paper. Both below are double-blind and non-archival, and are held in San
-Francisco on April 29 or 30.
+means a workshop. The short version is written for the first one below. Both are
+double-blind and non-archival, and are held in San Francisco on April 29 or 30.
 
 | Workshop | Deadline | Length | Fit |
 | --- | --- | --- | --- |
@@ -60,8 +71,11 @@ version would rule out a later main-conference paper at ICLR, which
 
 ## Left to the authors
 
-- Choose the workshop, and cut the draft to its length in the ICLR 2027 template,
-  without names.
+- Agree on the workshop.
 - Read every line and rewrite it in your own words. The authors answer for every
   claim.
-- Add the disclosures that ICLR asks for.
+- Write the statements that ICLR asks for, in `submission.tex`.
+- Submit through [OpenReview](https://openreview.net/group?id=ICLR.cc/2027/Workshop/Agentic_AI_in_Finance)
+  by 2027-02-01, Anywhere on Earth. Both authors need a profile there first, and one
+  of them agrees to review.
+- Send only the PDF. `pilots.json` names our repository.
