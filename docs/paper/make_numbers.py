@@ -1,6 +1,7 @@
-"""Write numbers.tex: every table row, plot and quoted value of main.tex.
+"""Write numbers.tex: every table row, plot and quoted value of the papers.
 
-All of them come from pilots.json.
+All of them come from pilots.json. The papers are main.tex and the workshop
+version in agentic-finance-2027/.
 
 python make_numbers.py          rewrite numbers.tex
 python make_numbers.py --check  exit 1 if numbers.tex is stale
@@ -46,6 +47,11 @@ def sig(x: float) -> str:
     """Three significant digits, for multiples that span five orders of magnitude."""
     step = 10 ** max(0, len(str(int(abs(x)))) - 3)
     return num(round(x / step) * step)
+
+
+def bound(errors: Iterable[float]) -> str:
+    """The largest relative error in percent, rounded up, so that it is a bound."""
+    return num(math.ceil(1000 * max(errors)) / 10, 1)
 
 
 def measured(x: dict[str, float]) -> str:
@@ -97,7 +103,7 @@ for r in rows:
         for k in ("shared", "rtg", "independent")
     ]
 values["closed-error-short"], values["closed-error-long"] = (
-    num(100 * max(error[k])) for k in ("short", "long")
+    bound(error[k]) for k in ("short", "long")
 )
 sectors = [r for r in rows if r["panel"] == "us-sectors"]
 by_concentration = [r for r in sectors if r["sessions"] == 21]
@@ -171,7 +177,9 @@ values["account-error"] = str(math.ceil(math.log10(max(D["account_error"].values
 
 # --- GRPO's divisor -------------------------------------------------------------------
 div = D["divisor"]
-values["divisor-corr"] = num(min(d["corr"] for d in div.values()), 2)
+values["divisor-corr"] = num(
+    math.floor(100 * min(d["corr"] for d in div.values())) / 100, 2
+)
 values["divisor-slopes"] = " and ".join(
     num(div[t]["slope"], 3) for t in ("us-sectors", "us-multi-asset")
 )
@@ -196,8 +204,8 @@ values["plot-divisor"] = "\n".join(
 # --- Eight network policies (Table 1) -------------------------------------------------
 nets = D["networks"]
 for k in ("independent", "shared"):
-    values[f"network-error-{k}"] = num(
-        100 * max(abs(n[k]["formula"] / n[k]["measured"] - 1) for n in nets)
+    values[f"network-error-{k}"] = bound(
+        abs(n[k]["formula"] / n[k]["measured"] - 1) for n in nets
     )
 values["rows-networks"] = "\n".join(
     f"{PANEL[n['panel']]} & {n['sessions']} & {n['stage']} & "
@@ -310,7 +318,9 @@ values["noise-train"], values["noise-test"] = num(mean(none["train"])), num(
     -mean(none["test"]), 1
 )
 rl = [cell("flat", 0.0, a) for a, _ in ARMS if not a.startswith("path")]
-values["noise-rl-train"] = num(max(mean(c["train"]) for c in rl))
+values["noise-rl-train"] = num(
+    math.ceil(10 * max(mean(c["train"]) for c in rl)) / 10, 1
+)
 found = [-mean(c["test"]) for c in rl]
 values["noise-rl-test"] = f"{min(found):.1f} to {max(found):.1f}"
 ten = {a: cell("flat", 0.0, a, samples=10) for a in ("ppo", "grpo", "rtg")}
@@ -383,12 +393,66 @@ values["passes-one"], values["passes-ten"] = num(one["steps"] / one["sessions"])
     many["steps"] / many["sessions"]
 )
 
+# --- The workshop version -------------------------------------------------------------
+SETTINGS = [(n, s) for s in (0.1, 0.0) for n in ("flat", "shared")]
+ORDER = ["pooled", "ppo", "rloo", "grpo", "gspo", "rtg", "path"]
+
+
+def noise_range(arm: str) -> str:
+    """Relative noise at the starting policies, over the four settings."""
+    if arm in MULTIPLE:
+        return "--"  # not measured: the divisor changes the expected update
+    if arm == "path":
+        return "1"
+    found = [start[n, s, "start"][arm] for n, s in SETTINGS]
+    return f"{sig(min(found))}--{sig(max(found))}"
+
+
+values["rows-short"] = "\n".join(
+    f"{NAMES[arm].replace('Same-path r', 'R')} & {noise_range(arm)} & "
+    + " & ".join(
+        num(mean(cell(n, s, arm)[k]), 1, True)
+        for n, s in SETTINGS
+        for k in ("train", "test")
+    )
+    + r" \\"
+    for arm in ORDER
+)
+gains = [{a: mean(cell(n, s, a)["train"]) for a in ORDER} for n, s in SETTINGS]
+# The text says that the computed gradient gained most in every setting, and that
+# the arms ranked alike in training and on new data for the shared scorer.
+assert all(max(g, key=lambda a: g[a]) == "path" for g in gains)
+assert rank([mean(cell("shared", 0.1, a)["train"]) for a in ORDER]) == rank(
+    [mean(cell("shared", 0.1, a)["test"]) for a in ORDER]
+)
+COUNT = {2: "two", 3: "three", 4: "four"}
+sampled = [{a: v for a, v in g.items() if a != "path"} for g in gains]
+values["short-rtg-best"] = COUNT[
+    sum(max(g, key=lambda a: g[a]) == "rtg" for g in sampled)
+]
+values["short-independent-worst"] = COUNT[
+    sum(min(g, key=lambda a: g[a]) == "pooled" for g in sampled)
+]
+for k in ("independent", "shared"):
+    values[f"trained-{k}-range"] = values[f"trained-{k}"].replace(" and ", " to ")
+ratios = [
+    r["independent"]["measured"] / r["shared"]["measured"]
+    for r in by_concentration + by_length
+]
+values["sharing-factor"] = f"{sig(round(min(ratios)))} to {sig(max(ratios))}"
+values["divisor-group"] = str(div["us-sectors"]["group"])
+
 text = "% Generated by make_numbers.py from pilots.json. Do not edit.\n" + "".join(
     f"\\expandafter\\def\\csname pn@{k}\\endcsname{{{v}}}\n" for k, v in values.items()
 )
-used = set(re.findall(r"\\(?:val|rows)\{([^}]+)\}", (HERE / "main.tex").read_text()))
+PAPERS = [HERE / "main.tex", HERE / "agentic-finance-2027" / "main.tex"]
+used = {
+    name
+    for paper in PAPERS
+    for name in re.findall(r"\\(?:val|rows)\{([^}]+)\}", paper.read_text())
+}
 if used - set(values):
-    sys.exit(f"main.tex uses undefined values: {sorted(used - set(values))}")
+    sys.exit(f"undefined values in the papers: {sorted(used - set(values))}")
 target = HERE / "numbers.tex"
 if "--check" in sys.argv:
     sys.exit(
@@ -397,4 +461,4 @@ if "--check" in sys.argv:
         else "numbers.tex is stale: run python make_numbers.py"
     )
 target.write_text(text)
-print(f"{len(values)} values written; unused in main.tex: {sorted(set(values) - used)}")
+print(f"{len(values)} values written; unused: {sorted(set(values) - used)}")

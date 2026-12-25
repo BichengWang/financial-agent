@@ -224,11 +224,15 @@ agents/equity/output/.runs/
 .quant-cache/
 _site/
 
-# Paper draft: the PDF and by-products of `tectonic main.tex`.
-docs/paper/*.pdf
-docs/paper/*.aux
-docs/paper/*.bbl
-docs/paper/*.blg
-docs/paper/*.out
-docs/paper/*.log
-docs/paper/*.xdv
+# Paper drafts: the PDFs and by-products of tectonic, the venue's style files and
+# the wrapper with the statements for the submission.
+docs/paper/**/*.pdf
+docs/paper/**/*.aux
+docs/paper/**/*.bbl
+docs/paper/**/*.blg
+docs/paper/**/*.out
+docs/paper/**/*.log
+docs/paper/**/*.xdv
+docs/paper/**/*.sty
+docs/paper/**/*.bst
+docs/paper/**/submission.tex
